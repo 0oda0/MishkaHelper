@@ -107,7 +107,7 @@ public partial class RadialPage : UserControl
     {
         var sp = (StackPanel)_apps.Child;
         sp.Children.Clear();
-        sp.Children.Add(new TextBlock { Text = "Колесо для программ", Style = S("H2") });
+        sp.Children.Add(new TextBlock { Text = "Колёса с горячими клавишами", Style = S("H2") });
         var hint = UiKit.Text("Когда впереди Word, Excel, Photoshop или другая программа из списка, Ctrl+Alt+R открывает её быстрые клавиши. " +
             "Обычное колесо — первый пункт. Клавиши нажимаются в той программе, где ты был.", 12, true);
         hint.TextWrapping = TextWrapping.Wrap;
@@ -135,7 +135,7 @@ public partial class RadialPage : UserControl
             if (_open == aw.Name) sp.Children.Add(Editor(aw, Save));
         }
         var add = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
-        var neu = new Button { Content = "+ Программа…", Style = S("AccentButton") };
+        var neu = new Button { Content = "+ Выбрать приложение…", Style = S("AccentButton") };
         neu.Click += (_, _) => AddProgram(Save);
         var back = new Button { Content = "Вернуть готовые наборы" };
         back.Click += (_, _) =>
@@ -147,19 +147,112 @@ public partial class RadialPage : UserControl
         sp.Children.Add(add);
     }
 
-    /// <summary>The program's own window that's open now, picked from a list: its process name is what the wheel matches.</summary>
+    internal static string ProcessKey(string value)
+    {
+        value = value.Trim();
+        return value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? value[..^4].Trim() : value;
+    }
+
+    static string[] DiscoverExeNames()
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var proc in System.Diagnostics.Process.GetProcesses())
+        {
+            using (proc)
+            {
+                try { if (proc.Id != Environment.ProcessId && proc.MainWindowHandle != IntPtr.Zero) names.Add(proc.ProcessName); }
+                catch (InvalidOperationException) { }
+                catch (System.ComponentModel.Win32Exception) { }
+            }
+        }
+        foreach (var hive in new[] { Microsoft.Win32.RegistryHive.CurrentUser, Microsoft.Win32.RegistryHive.LocalMachine })
+        foreach (var view in new[] { Microsoft.Win32.RegistryView.Registry64, Microsoft.Win32.RegistryView.Registry32 })
+        {
+            try
+            {
+                using var root = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, view);
+                using var apps = root.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\App Paths");
+                if (apps == null) continue;
+                foreach (var key in apps.GetSubKeyNames())
+                    if (key.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) names.Add(ProcessKey(key));
+            }
+            catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or System.IO.IOException) { }
+        }
+        return names.Where(s => s.Length > 0).OrderBy(s => s, StringComparer.CurrentCultureIgnoreCase).ToArray();
+    }
+
+    internal static string[] FilterExeNames(IEnumerable<string> names, string input)
+    {
+        var query = ProcessKey(input);
+        return names.Where(n => n.Contains(query, StringComparison.OrdinalIgnoreCase)).Select(n => n + ".exe").ToArray();
+    }
+
     void AddProgram(Action save)
     {
-        var names = System.Diagnostics.Process.GetProcesses()
-            .Where(p => { try { return p.MainWindowHandle != IntPtr.Zero && p.MainWindowTitle.Length > 0 && p.Id != Environment.ProcessId; } catch { return false; } })
-            .Select(p => p.ProcessName).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n).ToList();
-        var proc = UiKit.Ask("Программа", "Имя процесса (без .exe). Сейчас открыты: " + string.Join(", ", names.Take(25)));
-        proc = proc.Trim().Replace(".exe", "", StringComparison.OrdinalIgnoreCase);
-        if (proc.Length == 0) return;
-        var name = UiKit.Ask("Название", "Как подписать колесо?", char.ToUpper(proc[0]) + proc[1..]);
-        if (name.Length == 0) name = proc;
-        Settings.Current.AppWheels.Add(new AppWheel { Name = name, Processes = { proc } });
-        _open = name;
+        var names = DiscoverExeNames();
+        var input = new TextBox { Margin = new Thickness(0, 8, 0, 6), Padding = new Thickness(8, 5, 8, 5) };
+        var results = new ListBox { Height = 156, Margin = new Thickness(0, 0, 0, 8) };
+        var label = new TextBox { Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(8, 5, 8, 5) };
+        var hint = UiKit.Text("", 12, true);
+        hint.TextWrapping = TextWrapping.Wrap;
+        var browse = new Button { Content = "Выбрать .exe…", Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = "Отмена", IsCancel = true, Margin = new Thickness(0, 0, 6, 0) };
+        var add = new Button { Content = "Создать колесо", IsDefault = true, Style = S("AccentButton") };
+        var panel = new StackPanel { Margin = new Thickness(20) };
+        panel.Children.Add(UiKit.Text("Горячие клавиши для приложения", 16, weight: FontWeights.SemiBold));
+        panel.Children.Add(UiKit.Text("Поиск по открытым и зарегистрированным EXE. Запускать приложение не нужно.", 12, true));
+        panel.Children.Add(UiKit.WithHint(input, "Имя файла, например notepad.exe"));
+        panel.Children.Add(results);
+        panel.Children.Add(UiKit.WithHint(label, "Название колеса (необязательно)"));
+        panel.Children.Add(hint);
+        var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), HorizontalAlignment = HorizontalAlignment.Right };
+        row.Children.Add(browse); row.Children.Add(cancel); row.Children.Add(add); panel.Children.Add(row);
+        var dialog = new Window
+        {
+            Owner = Window.GetWindow(this), Content = panel, Width = 530, SizeToContent = SizeToContent.Height,
+            WindowStartupLocation = WindowStartupLocation.CenterOwner, WindowStyle = WindowStyle.ToolWindow,
+            Background = (Brush)Application.Current.Resources["CardBrush"], Foreground = (Brush)Application.Current.Resources["TextBrush"],
+            ResizeMode = ResizeMode.NoResize, ShowInTaskbar = false, Title = "Выбор приложения"
+        };
+        dialog.SourceInitialized += (_, _) => ThemeManager.ApplyBackdrop(dialog, false);
+        void Filter()
+        {
+            results.ItemsSource = FilterExeNames(names, input.Text);
+            hint.Text = results.Items.Count == 0 ? "Совпадений нет. Выбери файл или введи точное имя EXE." : "";
+        }
+        input.TextChanged += (_, _) => Filter();
+        Filter();
+        dialog.Loaded += (_, _) => input.Focus();
+        browse.Click += (_, _) =>
+        {
+            var pick = new Microsoft.Win32.OpenFileDialog { Filter = "Приложения (*.exe)|*.exe", CheckFileExists = true };
+            if (pick.ShowDialog(dialog) != true) return;
+            input.Text = System.IO.Path.GetFileName(pick.FileName);
+            results.SelectedItem = input.Text;
+        };
+        var list = Settings.Current.AppWheels;
+        AppWheel? result = null;
+        add.Click += (_, _) =>
+        {
+            var process = ProcessKey(results.SelectedItem as string ?? input.Text);
+            if (process.Length == 0 || process is "." or ".." || process.IndexOfAny(System.IO.Path.GetInvalidFileNameChars()) >= 0)
+            {
+                hint.Text = "Выбери приложение или впиши имя файла без пути.";
+                return;
+            }
+            result = list.FirstOrDefault(w => w.Processes.Contains(process, StringComparer.OrdinalIgnoreCase));
+            if (result == null)
+            {
+                var name = label.Text.Trim();
+                if (name.Length == 0) name = process;
+                if (list.Any(w => string.Equals(w.Name, name, StringComparison.OrdinalIgnoreCase))) name += " (" + process + ")";
+                result = new AppWheel { Name = name, Processes = { process } };
+                list.Add(result);
+            }
+            dialog.DialogResult = true;
+        };
+        if (dialog.ShowDialog() != true || result == null) return;
+        _open = result.Name;
         save();
     }
 
